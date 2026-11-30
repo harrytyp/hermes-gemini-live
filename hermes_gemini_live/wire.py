@@ -109,8 +109,14 @@ def browser_frames(raw: dict) -> list[dict]:
     if content.get("turnComplete"):
         out.append({"type": "turn_complete"})
 
+    # The endpoint delivers transcriptions INSIDE ``serverContent`` (measured: both native-audio
+    # and flash-live put ``inputTranscription`` / ``outputTranscription`` there). Reading only
+    # the top level of the envelope silently discarded every transcript — which meant the call
+    # never knew what was asked or answered, in text, at all. Both places are checked because
+    # the docs and the wire have disagreed on this before; whichever arrives first wins.
+    content_block = raw.get("serverContent") or {}
     for field, kind in (("inputTranscription", "in_text"), ("outputTranscription", "out_text")):
-        transcript = raw.get(field) or {}
+        transcript = raw.get(field) or content_block.get(field) or {}
         if text := (transcript.get("text") or ""):
             out.append({"type": kind, "text": text})
 

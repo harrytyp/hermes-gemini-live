@@ -241,6 +241,17 @@ def transcript_mode() -> str:
     return str(_setting("transcript_mode") or "delegations")
 
 
+def call_log() -> bool:
+    """Whether a call writes its own journal. On by default: it is the only record of a call.
+
+    Never raises. A diagnostics setting is not worth ending a call over.
+    """
+    try:
+        return _tuned("call_log", True)
+    except Exception:
+        return True
+
+
 def delegation_target() -> str:
     """Where delegated work lands: the call's own session, or a fresh one per task."""
     return str(_setting("delegation_target") or "active_session")

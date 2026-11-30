@@ -84,6 +84,11 @@ FIELDS: tuple[Field, ...] = (
           choice_labels={"delegations": "nur Delegationen",
                          "utterances": "Delegationen und Äußerungen",
                          "full": "alles"}),
+    Field("call_log", "bool", True,
+          "Anrufprotokoll mitschreiben",
+          "Schreibt je Anruf eine Datei mit allem, was gesprochen und versucht wurde — "
+          "die einzige Spur, wenn ein Anruf später unerklärlich war. Liegt in "
+          "plugin-data/hermes-gemini-live/calls/."),
     Field("delegation_target", "enum", "active_session",
           "Ziel für Aufgaben",
           "active_session schreibt in den Chat, der gerade offen ist.",

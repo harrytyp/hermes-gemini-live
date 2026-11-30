@@ -32,11 +32,16 @@ SESSION_PREFIX = "geminilive_"
 HTTP_TIMEOUT_S = 15.0
 
 
+def calls_dir() -> Path:
+    """The per-call directory: task boards and call journals live side by side."""
+    from . import settings
+    return settings._home() / "plugin-data" / "hermes-gemini-live" / "calls"
+
+
 def board_path(session_id: str) -> Path:
     """Where this call's task board is written: one file per call, next to the settings."""
-    from . import settings
     safe = "".join(ch for ch in session_id if ch.isalnum() or ch in "-_") or "call"
-    return settings._home() / "plugin-data" / "hermes-gemini-live" / "calls" / f"{safe}.json"
+    return calls_dir() / f"{safe}.json"
 
 
 def _db_path() -> Path:

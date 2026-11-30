@@ -114,3 +114,27 @@ def test_unrelated_server_frames_are_dropped_not_forwarded():
     # The renderer's message contract is closed; a new field must not become an
     # unhandled frame type on a live call.
     assert wire.browser_frames({"someFutureField": {"a": 1}}) == []
+
+
+def test_transcriptions_are_read_when_the_endpoint_nests_them_in_server_content():
+    """Measured on the wire: both transcriptions arrive inside ``serverContent``.
+
+    Reading them only from the top level of the envelope discarded every transcript, so the
+    call never held the words in text form — not for the journal, and not as the context a
+    delegated task travels with.
+    """
+    raw = {"serverContent": {
+        "inputTranscription": {"text": "What is two plus two?"},
+        "outputTranscription": {"text": "Vier."},
+    }}
+    frames = wire.browser_frames(raw)
+    by_type = {frame["type"]: frame["text"] for frame in frames if "text" in frame}
+    assert by_type["in_text"] == "What is two plus two?"
+    assert by_type["out_text"] == "Vier."
+
+
+def test_a_transcription_at_the_top_level_still_works():
+    # The docs and the wire have disagreed before; accept both shapes rather than bet on one.
+    raw = {"inputTranscription": {"text": "Guten Tag."}}
+    frames = wire.browser_frames(raw)
+    assert {"type": "in_text", "text": "Guten Tag."} in frames

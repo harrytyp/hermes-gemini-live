@@ -21,7 +21,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
-from . import agent_lane, config, session_log, transcript, usage as usage_module, wire, tools as tools_module
+from . import (agent_lane, config, journal, session_log, transcript,
+              usage as usage_module, wire, tools as tools_module)
 from .config import ConfigError
 from .live_client import LiveError, LiveSession
 
@@ -88,6 +89,8 @@ class CallContext:
     target: str = "call_session"
     include_context: bool = True
     usage: "usage_module.Usage | None" = None
+    #: Where this call records what it said and tried. ``None`` writes nothing.
+    journal: "journal.CallJournal | None" = None
     #: ``call_session`` mode: no session is minted up front (the server refuses to resume
     #: one it did not create). The first delegated run's session becomes the call's.
     adopt_first: bool = False
@@ -481,6 +484,14 @@ async def _live_to_browser(browser: Any, live: LiveSession, note: dict,
             ctx.usage.tokens(raw_usage)
         for frame in wire.browser_frames(raw):
             kind = frame["type"]
+            if ctx.journal is not None:
+                # Text is the evidence: a wrong answer can only be judged against what was
+                # asked and what was actually said back.
+                ctx.journal.frame(kind,
+                                  text=(str(frame.get("text") or "")[:400]
+                                        if kind in ("in_text", "out_text") else ""),
+                                  detail=(str(frame.get("detail") or "")[:300]
+                                          if kind == "error" else ""))
             if kind == "usage" and ctx.usage is not None:
                 frame["usd"] = ctx.usage.usd
                 frame["unpriced"] = ctx.usage.unpriced
@@ -516,6 +527,12 @@ async def _live_to_browser(browser: Any, live: LiveSession, note: dict,
                 return
             if kind == "tool_call":
                 for call in frame["calls"]:
+                    if ctx.journal is not None:
+                        # "nothing was handed to Hermes" is a question this line answers: it
+                        # records the model's own impulse to delegate, before any refusal.
+                        ctx.journal.event("tool_call", name=str(call.get("name") or ""),
+                                          call_id=str(call.get("id") or ""),
+                                          task=str((call.get("args") or {}).get("task") or "")[:300])
                     await _handle_tool_call(call, live, browser, book, session_key,
                                             profile, notes, ctx)
         await notes.release_quietly()
@@ -656,6 +673,15 @@ async def _run_relay(browser: Any, session_key: str | None = None,
             await browser.send_text(_dump({"type": "call_session", "id": ctx.log.session_id}))
     # Durable board (hermes-live-voice's receipts): the file outlives the socket, so a
     # reconnect — or simply the next morning — can still answer "what did I start?".
+    # One journal per call, opened before the first socket: a call that fails while dialling is
+    # exactly the one nobody can explain later.
+    if config.call_log():
+        ctx.journal = journal.CallJournal(
+            journal.journal_path(session_log.calls_dir(), profile or "default"),
+            model=config.model()).open()
+        ctx.journal.event("call_open", profile=profile or "default", target=target, mode=mode,
+                          include_context=include_context,
+                          tools_declared=bool(offer_tools))
     book = agent_lane.RunBook(session_log.board_path(ctx.log.session_id)
                               if ctx.log.session_id else None)
     tools = tools_module.declarations() if offer_tools else None
@@ -667,6 +693,8 @@ async def _run_relay(browser: Any, session_key: str | None = None,
     #: Counted separately from ``silent_models``: a model whose name cannot be read would never
     #: enter the set, and the loop would retry the same one forever.
     switches = 0
+    #: Bound before the loop: a call the provider refuses never gets as far as creating one.
+    notes: "NoteQueue | None" = None
     while True:
         try:
             live = await LiveSession.open(tools, handle=note.get("handle") if attempt else None,
@@ -680,6 +708,10 @@ async def _run_relay(browser: Any, session_key: str | None = None,
                                            "detail": lane_detail}))
         notes = NoteQueue(live)
         ctx.usage = usage_module.Usage(getattr(live, "model", "") or "")
+        if ctx.journal is not None:
+            ctx.journal.model = getattr(live, "model", "") or ctx.journal.model
+            ctx.journal.event("session_open", model=getattr(live, "model", ""),
+                              attempt=attempt, switched=switches)
         # The watchdog's clock starts with this session, and only from a *fresh* one: a resumed
         # socket inherits a conversation that was already heard.
         note["session_opened_at"] = time.monotonic()
@@ -715,6 +747,7 @@ async def _run_relay(browser: Any, session_key: str | None = None,
                 if (isinstance(error, LiveError) and not note.get("model_answered")
                         and switches < MAX_MODEL_SWITCHES):
                     note["switch_model"] = True
+                    note["switch_reason"] = "closed without answering"
                     note["reason"] = "the model closed the socket without answering"
                     logger.warning("hermes-gemini-live: %s ended before answering (%s); "
                                    "switching model", getattr(live, "model", "?"),
@@ -775,6 +808,9 @@ async def _run_relay(browser: Any, session_key: str | None = None,
             # switch would ask the new model to continue a conversation it never heard.
             note.pop("handle", None)
             attempt = 0
+            if ctx.journal is not None:
+                ctx.journal.event("model_switch", away_from=model_used,
+                                  reason=note.get("switch_reason") or "silent")
             logger.info("hermes-gemini-live: retrying this call on another Live model (not %s)",
                         model_used)
             continue
@@ -782,6 +818,15 @@ async def _run_relay(browser: Any, session_key: str | None = None,
     if book.pending():
         logger.info("hermes-gemini-live: call ended with %d run(s) still going: %s",
                     len(book.pending()), ",".join(book.pending()))
+    if ctx.journal is not None:
+        # Flush the coalesced frames first: the closing line must be the last line.
+        ctx.journal.flush()
+        ctx.journal.event("call_end", reason=note["reason"] or "ended",
+                          audio_frames=note.get("audio_frames", 0),
+                          model_answered=bool(note.get("model_answered")),
+                          pending_runs=book.pending(),
+                          waiting_notes=notes.waiting() if notes else 0)
+        ctx.journal.close()
     logger.info("hermes-gemini-live: call ended (%s; %d audio frame(s) from the renderer)",
                 note["reason"] or "ended", note.get("audio_frames", 0))
 
