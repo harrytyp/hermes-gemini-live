@@ -17,6 +17,8 @@ Two invariants:
 
 from __future__ import annotations
 
+import json
+
 import asyncio
 import importlib
 import logging
@@ -263,6 +265,66 @@ async def reload_plugin() -> dict:
         raise HTTPException(status_code=500, detail={"reloaded": reloaded, "failed": failed})
     logger.info("hermes-gemini-live: modules reloaded (%s)", ", ".join(reloaded))
     return {"reloaded": reloaded}
+
+
+@router.get("/calls")
+async def get_calls(limit: int = 10) -> dict:
+    """The most recent calls, newest first, as a short readable summary each.
+
+    The journal is JSONL on purpose — it must never lose a call to a parse error mid-write —
+    but nobody should have to read it raw to answer "what did it actually say?".
+    """
+    directory = session_log.calls_dir()
+    paths = sorted(directory.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    calls = []
+    for path in paths[: max(1, min(limit, 50))]:
+        calls.append(_summarise_call(path))
+    return {"calls": calls, "directory": str(directory)}
+
+
+def _summarise_call(path) -> dict:
+    lines = []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {"file": path.name, "error": "unreadable"}
+    asked, answered, tools, switches = [], [], [], []
+    started = path.stat().st_mtime
+    reason, frames, model = "", 0, ""
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue            # a torn last line is expected, not a failure
+        kind = row.get("kind", "")
+        model = row.get("model") or model
+        started = min(started, path.stat().st_mtime)
+        if kind == "frame:in_text":
+            asked.append(row.get("text", ""))
+        elif kind == "frame:out_text":
+            answered.append(row.get("text", ""))
+        elif kind == "tool_call":
+            tools.append({"name": row.get("name", ""), "task": row.get("task", "")})
+        elif kind == "model_switch":
+            switches.append(f"{row.get('away_from', '?')} -> {row.get('reason', '?')}")
+        elif kind == "call_end":
+            reason = row.get("reason", "")
+            frames = row.get("audio_frames", 0)
+        elif kind == "call_open":
+            started = row.get("t", 0)
+    joined = " ".join(asked).strip()
+    spoken = " ".join(answered).strip()
+    return {
+        "file": path.name,
+        "model": model,
+        "asked": joined[:500],
+        "answered": spoken[:500],
+        "tool_calls": tools,
+        "switches": switches,
+        "ended_because": reason,
+        "audio_frames": frames,
+        "lines": len(lines),
+    }
 
 
 @router.get("/wake")
